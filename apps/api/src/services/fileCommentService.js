@@ -28,7 +28,7 @@ async function listFileComments(userId, projectId, fileId) {
   });
 }
 
-async function addFileComment(userId, projectId, fileId, { content, atSeconds } = {}) {
+async function addFileComment(userId, projectId, fileId, { content, atSeconds, endSeconds } = {}) {
   const project = await ensureProjectRole(userId, projectId, "viewer");
   const file = await getProjectFile(projectId, fileId);
 
@@ -40,8 +40,19 @@ async function addFileComment(userId, projectId, fileId, { content, atSeconds } 
     at = Math.round(at * 10) / 10;
   }
 
+  // Comentário de trecho: precisa de início e o fim vem depois dele (no máximo 10 minutos).
+  let end = null;
+  if (endSeconds !== undefined && endSeconds !== null && endSeconds !== "") {
+    end = Number(endSeconds);
+    const max = file.durationSec ? file.durationSec + 1 : 60 * 60 * 3;
+    if (at === null || !Number.isFinite(end) || end <= at || end > max || end - at > 600) {
+      throw httpError(400, "Trecho do comentário inválido");
+    }
+    end = Math.round(end * 10) / 10;
+  }
+
   const comment = await prisma.fileComment.create({
-    data: { fileId, userId, atSeconds: at, content: validateContent(content) },
+    data: { fileId, userId, atSeconds: at, endSeconds: end, content: validateContent(content) },
     include: { user: { select: PUBLIC_USER_SELECT } },
   });
 
@@ -53,7 +64,7 @@ async function addFileComment(userId, projectId, fileId, { content, atSeconds } 
   const recipients = new Set([project.ownerId, ...members.map((m) => m.userId)]);
   recipients.delete(userId);
   const version = file.versions[0]?.version || "versão";
-  const where = at !== null ? ` em ${formatTime(at)}` : "";
+  const where = at === null ? "" : end !== null ? ` no trecho ${formatTime(at)}–${formatTime(end)}` : ` em ${formatTime(at)}`;
   await Promise.all(
     [...recipients].map((recipient) =>
       createNotification({

@@ -6,7 +6,9 @@ import { useAuth } from "../context/AuthContext";
 import { Page } from "../components/layout/AppShell";
 import { AvatarStack } from "../components/ui/Avatar";
 import { EmptyState, ErrorNote, SkeletonBlock } from "../components/ui/States";
-import TrackPanel, { versionOf } from "../components/project/TrackPanel";
+import { versionOf } from "../components/project/TrackPanel";
+import Studio from "../components/audio/Studio";
+import TempoChip from "../components/audio/TempoChip";
 import TasksTab from "../components/project/TasksTab";
 import TeamTab from "../components/project/TeamTab";
 import AgendaTab from "../components/project/AgendaTab";
@@ -16,7 +18,7 @@ import SaveToPlaylistModal from "../components/project/SaveToPlaylistModal";
 import { analyzeAudio } from "../lib/audioPeaks";
 import { reportProblem } from "../lib/monitoring";
 import { track } from "../lib/analytics";
-import { STAGES, stageIndex, stageOf, timeAgo, formatTime } from "../lib/format";
+import { STAGES, stageIndex, stageOf, timeAgo } from "../lib/format";
 
 const TABS = [
   { id: "faixa", label: "Faixa" },
@@ -47,8 +49,10 @@ export default function ProjectDetail() {
   const [version, setVersion] = useState("");
   const [editOpen, setEditOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const fileInput = useRef(null);
   const coverInput = useRef(null);
+  const uploadBox = useRef(null);
 
   const tab = TABS.some((item) => item.id === params.get("tab")) ? params.get("tab") : "faixa";
   const fileParam = params.get("file");
@@ -65,6 +69,30 @@ export default function ProjectDetail() {
     setProject(null);
     load();
   }, [id]);
+
+  useEffect(() => {
+    if (!uploadOpen) return undefined;
+    const close = (event) => {
+      if (uploading) return;
+      if (event.key === "Escape") setUploadOpen(false);
+      if (event.type === "pointerdown" && uploadBox.current && !uploadBox.current.contains(event.target)) setUploadOpen(false);
+    };
+    document.addEventListener("keydown", close);
+    document.addEventListener("pointerdown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      document.removeEventListener("pointerdown", close);
+    };
+  }, [uploadOpen, uploading]);
+
+  function openUpload() {
+    setUploadOpen(true);
+    uploadBox.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  function fileUpdated(fileId, data) {
+    setProject((prev) => ({ ...prev, files: prev.files.map((file) => (file.id === fileId ? { ...file, ...data } : file)) }));
+  }
 
   function setTab(next) {
     const copy = new URLSearchParams(params);
@@ -99,7 +127,7 @@ export default function ProjectDetail() {
     setNotice("");
     const tag = version.trim() || suggestedVersion;
     try {
-      setUploading("Analisando o áudio…");
+      setUploading("Analisando BPM, tom e volume…");
       // A onda é calculada aqui no navegador, assim o servidor não precisa decodificar o áudio.
       const meta = file.type.startsWith("audio/") ? await analyzeAudio(file) : null;
       setUploading("Enviando…");
@@ -109,10 +137,15 @@ export default function ProjectDetail() {
       if (meta) {
         form.append("durationSec", String(meta.durationSec));
         form.append("peaks", JSON.stringify(meta.peaks));
+        // Estimativas da análise (BPM, tom, volume e pico). O servidor confere as faixas de valor.
+        for (const field of ["bpm", "key", "lufs", "truePeak"]) {
+          if (meta[field] !== null && meta[field] !== undefined) form.append(field, String(meta[field]));
+        }
       }
       const created = await apiUpload(`/projects/${id}/files`, form);
       track("arquivo_enviado", { tipo: file.type, versao: tag });
       setVersion("");
+      setUploadOpen(false);
       setNotice(`${tag} enviada. A equipe foi avisada.`);
       await load();
       if (created?.id && file.type.startsWith("audio/")) selectFile(created.id);
@@ -219,8 +252,11 @@ export default function ProjectDetail() {
           </p>
           <h1 className="mt-1 break-words text-[28px] font-semibold leading-tight">{project.name}</h1>
           <p className="mt-1 text-sm text-th-muted">
-            {[project.owner?.name && `de ${project.owner.name}`, project.bpm && `${project.bpm} BPM`, ...(project.tags || [])].filter(Boolean).join(" · ")}
+            {[project.owner?.name && `de ${project.owner.name}`, ...(project.tags || [])].filter(Boolean).join(" · ")}
           </p>
+          <div className="mt-3">
+            <TempoChip project={project} audioFiles={audioFiles} canEdit={canEdit && !isVisitor} onSaved={(saved) => setProject((prev) => ({ ...prev, ...saved }))} />
+          </div>
           {project.description && <p className="mt-2 max-w-2xl text-sm text-th-text2">{project.description}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <AvatarStack users={team} />
@@ -231,6 +267,36 @@ export default function ProjectDetail() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2 md:justify-end">
+          {canEdit && !isVisitor && (
+            <div ref={uploadBox} className="relative">
+              <button type="button" className="btn-primary" aria-haspopup="dialog" aria-expanded={uploadOpen} onClick={() => setUploadOpen((v) => !v)}>
+                <UploadCloud size={16} aria-hidden="true" /> Subir nova versão
+              </button>
+              {uploadOpen && (
+                <div
+                  role="dialog"
+                  aria-labelledby="up-t"
+                  className="absolute left-0 top-[52px] z-30 flex w-[min(320px,calc(100vw-32px))] md:left-auto md:right-0 flex-col gap-3 rounded-[18px] border border-th-hover bg-th-surface p-5 shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
+                >
+                  <h2 id="up-t" className="m-0 text-base font-bold">
+                    Subir nova versão
+                  </h2>
+                  <div>
+                    <label htmlFor="up-version" className="label">
+                      Nome da versão
+                    </label>
+                    <input id="up-version" className="input" maxLength={20} placeholder={suggestedVersion} value={version} onChange={(event) => setVersion(event.target.value)} />
+                  </div>
+                  <button type="button" className="btn-primary" disabled={Boolean(uploading)} onClick={() => fileInput.current?.click()}>
+                    <UploadCloud size={16} aria-hidden="true" />
+                    {uploading || "Escolher arquivo"}
+                  </button>
+                  <p className="m-0 text-xs text-th-muted">Áudio (MP3, WAV, FLAC, M4A) até 100 MB, imagem ou PDF. BPM, tom e volume são analisados aqui no seu navegador.</p>
+                </div>
+              )}
+              <input ref={fileInput} type="file" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => upload(event.target.files?.[0])} />
+            </div>
+          )}
           {publicTrack && (
             <button type="button" className="btn-secondary" onClick={() => setPlaylistOpen(true)}>
               <ListPlus size={16} aria-hidden="true" /> Salvar em playlist
@@ -327,20 +393,55 @@ export default function ProjectDetail() {
 
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {(tab === "faixa" || isVisitor) && (
-          <div className="grid gap-5 xl:grid-cols-[1fr_340px]">
-            <div className="flex min-w-0 flex-col gap-5">
-              {audioFiles.length ? (
-                <TrackPanel
-                  project={project}
-                  files={audioFiles}
-                  fileId={fileParam}
-                  onSelectFile={selectFile}
-                  currentUser={user}
-                  isOwner={isOwner}
-                  canComment={!isVisitor}
-                />
+          <div className="flex flex-col gap-5">
+            {audioFiles.length ? (
+              <Studio
+                project={project}
+                files={audioFiles}
+                fileId={fileParam}
+                onSelectFile={selectFile}
+                currentUser={user}
+                isOwner={isOwner}
+                canEdit={canEdit && !isVisitor}
+                canComment={!isVisitor}
+                isVisitor={isVisitor}
+                onUploadRequest={openUpload}
+                onFileUpdated={fileUpdated}
+                onReload={load}
+              />
+            ) : (
+              <EmptyState
+                icon={UploadCloud}
+                title="Ainda não tem áudio aqui"
+                text={canEdit ? "Suba o beat, a guia ou a primeira mix. As ferramentas aparecem depois do primeiro envio." : "Quando a equipe enviar uma versão, ela aparece aqui."}
+                action={
+                  canEdit && !isVisitor ? (
+                    <button type="button" className="btn-primary" onClick={openUpload}>
+                      <UploadCloud size={16} aria-hidden="true" /> Subir primeira versão
+                    </button>
+                  ) : null
+                }
+              />
+            )}
+
+            <div className="grid gap-5 lg:grid-cols-2">
+              {isVisitor ? (
+                <section className="card" aria-labelledby="sobre">
+                  <h2 id="sobre" className="eyebrow">
+                    Projeto de {project.owner?.name}
+                  </h2>
+                  <p className="mt-2 text-sm text-th-text2">Você está vendo a versão mais recente publicada. Quer colaborar? Mande uma mensagem para o artista.</p>
+                  <Link to={`/profile/${project.ownerId}`} className="btn-secondary mt-4 w-full">
+                    Ver perfil
+                  </Link>
+                </section>
               ) : (
-                <EmptyState icon={UploadCloud} title="Nenhuma versão ainda" text={canEdit ? "Envie a primeira versão: um áudio de referência, uma guia ou o beat." : "Quando a equipe enviar uma versão, ela aparece aqui."} />
+                <section className="card" aria-labelledby="proximo">
+                  <h2 id="proximo" className="eyebrow">
+                    Próximo passo
+                  </h2>
+                  <p className="mt-2 text-sm text-th-text2">{nextStep(project, audioFiles, openTasks)}</p>
+                </section>
               )}
 
               {otherFiles.length > 0 && (
@@ -363,78 +464,6 @@ export default function ProjectDetail() {
                 </section>
               )}
             </div>
-
-            <aside className="flex flex-col gap-5">
-              {isVisitor ? (
-                <section className="card" aria-labelledby="sobre">
-                  <h2 id="sobre" className="eyebrow">
-                    Projeto de {project.owner?.name}
-                  </h2>
-                  <p className="mt-2 text-sm text-th-text2">Você está vendo a versão mais recente publicada. Quer colaborar? Mande uma mensagem para o artista.</p>
-                  <Link to={`/profile/${project.ownerId}`} className="btn-secondary mt-4 w-full">
-                    Ver perfil
-                  </Link>
-                </section>
-              ) : (
-              <section className="card" aria-labelledby="proximo">
-                <h2 id="proximo" className="eyebrow">
-                  Próximo passo
-                </h2>
-                <p className="mt-2 text-sm text-th-text2">{nextStep(project, audioFiles, openTasks)}</p>
-              </section>
-              )}
-
-              {canEdit && (
-                <section className="card flex flex-col gap-3" aria-labelledby="enviar">
-                  <h2 id="enviar" className="font-semibold">
-                    Enviar nova versão
-                  </h2>
-                  <div>
-                    <label htmlFor="up-version" className="label">
-                      Nome da versão
-                    </label>
-                    <input id="up-version" className="input" maxLength={20} placeholder={suggestedVersion} value={version} onChange={(event) => setVersion(event.target.value)} />
-                  </div>
-                  <input ref={fileInput} type="file" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => upload(event.target.files?.[0])} />
-                  <button type="button" className="btn-primary" disabled={Boolean(uploading)} onClick={() => fileInput.current?.click()}>
-                    <UploadCloud size={16} aria-hidden="true" />
-                    {uploading || "Escolher arquivo"}
-                  </button>
-                  <p className="text-xs text-th-muted">Áudio (MP3, WAV, FLAC, M4A), imagem ou PDF.</p>
-                </section>
-              )}
-
-              {!isVisitor && audioFiles.length > 0 && (
-                <section className="card p-0" aria-labelledby="versoes">
-                  <h2 id="versoes" className="border-b border-th-line px-5 py-4 font-semibold">
-                    Histórico de versões
-                  </h2>
-                  <ul>
-                    {audioFiles.map((file) => (
-                      <li key={file.id}>
-                        <button
-                          type="button"
-                          onClick={() => selectFile(file.id)}
-                          className={`flex w-full items-center gap-3 border-b border-th-line px-5 py-3 text-left last:border-0 hover:bg-th-raised ${
-                            (fileParam || audioFiles[0].id) === file.id ? "bg-th-raised" : ""
-                          }`}
-                        >
-                          <span className="w-10 text-sm font-semibold">{versionOf(file)}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm">{file.uploader?.name}</span>
-                            <span className="text-xs text-th-muted">
-                              {timeAgo(file.createdAt)}
-                              {file.durationSec ? ` · ${formatTime(file.durationSec)}` : ""}
-                            </span>
-                          </span>
-                          {file._count?.comments > 0 && <span className="text-xs text-th-muted">{file._count.comments} coment.</span>}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </aside>
           </div>
         )}
         {!isVisitor && tab === "tarefas" && <TasksTab project={project} team={team} canEdit={canEdit} onChange={load} />}

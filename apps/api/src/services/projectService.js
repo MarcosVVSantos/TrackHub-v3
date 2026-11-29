@@ -154,6 +154,7 @@ async function getProjectAsMember(userId, projectId) {
       },
       owner: { select: PUBLIC_USER_SELECT },
       tracks: true,
+      markers: { orderBy: { startSec: "asc" } },
       events: {
         include: {
           participants: { include: { user: { select: PUBLIC_USER_SELECT } } },
@@ -262,6 +263,8 @@ async function updateProject(userId, projectId, rawData) {
       status: data.status ?? project.status,
       tags: data.tags ?? project.tags,
       bpm: data.bpm !== undefined ? data.bpm : project.bpm,
+      // BPM mudado à mão no "Editar" vale como conferido (a análise não sobrescreve mais).
+      ...(data.bpm !== undefined && data.bpm !== project.bpm ? { tempoConfirmed: data.bpm !== null } : {}),
       order: Number.isInteger(data.order) ? data.order : project.order,
       isPublic: data.isPublic ?? project.isPublic,
       coverUrl: data.coverUrl ?? project.coverUrl,

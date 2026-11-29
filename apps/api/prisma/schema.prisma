@@ -219,6 +219,11 @@ model Project {
   statusLog   ProjectStatusLog[]
   files       FileAsset[]
   bpm         Int?
+  // Tom da faixa (ex.: "Lá menor"). BPM e tom começam como estimativa da análise;
+  // tempoConfirmed = alguém da equipe conferiu de ouvido.
+  musicalKey  String?
+  tempoConfirmed Boolean @default(false)
+  markers     ProjectMarker[]
   tracks      Track[]
   socialPosts SocialPost[]
   events      ProjectEvent[]
@@ -396,6 +401,11 @@ model FileAsset {
   // Duração e forma de onda (picos de 0 a 1), calculadas no navegador de quem envia.
   durationSec Float?
   peaks      Json?
+  // Análise feita no navegador (estimativas): andamento, tom, volume percebido e pico.
+  bpm        Float?
+  musicalKey String?
+  lufs       Float?
+  truePeak   Float?
   createdAt  DateTime     @default(now())
 
   versions   FileVersion[]
@@ -411,10 +421,28 @@ model FileComment {
   userId    String
   user      User      @relation(fields: [userId], references: [id])
   atSeconds Float?
+  // Comentário num trecho inteiro (ex.: o refrão): de atSeconds até endSeconds.
+  endSeconds Float?
   content   String
   createdAt DateTime  @default(now())
 
   @@index([fileId])
+}
+
+// Marcador de seção (Intro, Verso, Refrão...). Vale para todas as versões do projeto.
+model ProjectMarker {
+  id          String   @id @default(cuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name        String
+  startSec    Float
+  endSec      Float
+  color       String
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([projectId, startSec])
 }
 
 model FileVersion {

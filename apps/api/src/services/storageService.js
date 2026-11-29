@@ -79,6 +79,23 @@ async function resolveFileUrl(url) {
   });
 }
 
+// Link temporário que força o navegador a BAIXAR (em vez de tocar) com um nome amigável.
+// filename vem do nosso código (nome do projeto + versão), mas ainda assim é limpo aqui.
+async function resolveDownloadUrl(url, filename) {
+  const safe = String(filename || "arquivo").replace(/[\r\n"\\]+/g, " ").slice(0, 150);
+  const ascii = safe.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]+/g, "_");
+  const disposition = `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+  if (typeof url !== "string" || !url.startsWith(PRIVATE_URL_PREFIX)) return url;
+  const key = url.slice(PRIVATE_URL_PREFIX.length);
+  if (MEMORY_DRIVER) return `https://signed.test/${key}?download=${encodeURIComponent(safe)}`;
+  const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+  return getSignedUrl(
+    client,
+    new GetObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key, ResponseContentDisposition: disposition }),
+    { expiresIn: 300 }
+  );
+}
+
 async function withResolvedUrls(files) {
   if (!Array.isArray(files)) return files;
   return Promise.all(files.map(async (file) => ({ ...file, url: await resolveFileUrl(file.url) })));
@@ -104,6 +121,7 @@ module.exports = {
   uploadFile,
   deleteFile,
   resolveFileUrl,
+  resolveDownloadUrl,
   withResolvedUrls,
   isPublicStorageUrl,
   hasPrivateBucket,
