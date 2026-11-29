@@ -80,7 +80,8 @@ export default function Chat() {
   const [activeUser, setActiveUser] = useState(null);
   const [messages, setMessages] = useState([]);
   const [conversationId, setConversationId] = useState(null);
-  const [input, setInput] = useState("");
+  // "Enviar por mensagem" na Comunidade abre o chat com o link já escrito (?texto=).
+  const [input, setInput] = useState(() => (searchParams.get("texto") || "").slice(0, 1000));
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");

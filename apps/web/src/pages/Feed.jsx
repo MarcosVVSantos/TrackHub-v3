@@ -1,1261 +1,239 @@
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import {
-  Heart,
-  MessageCircle,
-  Play,
-  Pause,
-  Bookmark,
-  Plus,
-  Music,
-  Layers,
-  Sparkles,
-  Send,
-  UserPlus,
-  Check,
-  ListMusic,
-} from "lucide-react";
-import { API_URL, apiRequest } from "../api/client";
-import { reportProblem } from "../lib/monitoring";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { ArrowUp, Info, Plus, X } from "lucide-react";
+import { apiRequest } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import { usePlayer } from "../context/PlayerContext";
-import Skeleton from "../components/Skeleton";
-import CreatePlaylistModal from "../components/playlists/CreatePlaylistModal";
+import { ErrorNote, SkeletonBlock } from "../components/ui/States";
+import Composer from "../components/community/Composer";
+import PostCard from "../components/community/PostCard";
+import ShareModal from "../components/community/ShareModal";
+import CommunitySidebar from "../components/community/CommunitySidebar";
+import { KINDS, SORTS } from "../lib/community";
 
-const TABS = [
-  { id: "productions", label: "Feed" },
-  { id: "playlists", label: "Playlists" },
-];
+const NEW_POSTS_POLL_MS = 60 * 1000;
 
-function formatRelativeTime(dateString) {
-  if (!dateString) return "";
-  const diff = Date.now() - new Date(dateString).getTime();
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 60) return `há ${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `há ${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "ontem";
-  return `há ${days} dias`;
-}
-
-function TagList({ tags }) {
-  if (!Array.isArray(tags) || tags.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-2">
-      {tags.map((tag) => (
-        <span
-          key={tag}
-          className="rounded-full border border-th-lilac/20 bg-th-lilac/10 px-2.5 py-1 text-xs font-medium text-th-lilac"
-        >
-          {tag}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function EmptyState({ title, description, cta }) {
-  return (
-    <div className="card flex flex-col gap-3 text-sm text-th-muted">
-      <p className="text-base font-semibold text-th-text">{title}</p>
-      <p>{description}</p>
-      {cta && (
-        <Link className="btn-secondary w-fit" to={cta.href}>
-          {cta.label}
-        </Link>
-      )}
-    </div>
-  );
-}
-
-function Feed() {
+// Comunidade: feed com "Relevantes" e "Mais recentes", filtros por tipo e por #hashtag.
+// O estado dos filtros fica na URL (?ordem=, ?tipo=, ?tag=) para dar para voltar e compartilhar.
+export default function Feed() {
   const { user } = useAuth() || {};
-  const [activeTab, setActiveTab] = useState("productions");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [productions, setProductions] = useState([]);
-  const [projectPosts, setProjectPosts] = useState([]);
-  const [socialPosts, setSocialPosts] = useState([]);
-  const [playlists, setPlaylists] = useState([]);
-  const player = usePlayer();
-  const [playlistPlaying, setPlaylistPlaying] = useState(null);
-  const [playlistIndex, setPlaylistIndex] = useState(0);
-  const [playlistProgress, setPlaylistProgress] = useState(0);
-  const [playlistDuration, setPlaylistDuration] = useState(0);
-  const [showPostModal, setShowPostModal] = useState(false);
-  const [openCreatePlaylist, setOpenCreatePlaylist] = useState(false);
-  const [commentsByPost, setCommentsByPost] = useState({});
-  const [commentMenuId, setCommentMenuId] = useState(null);
-  const [editingComment, setEditingComment] = useState(null);
-  const [commentDraft, setCommentDraft] = useState("");
-  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-  const [removingCommentId, setRemovingCommentId] = useState(null);
-  const playlistAudioRef = useRef(null);
-  const currentTrack = player?.current;
-  const isPlaying = player?.isPlaying;
-  const progress = player?.progress || 0;
-  const duration = player?.duration || 0;
+  const [params, setParams] = useSearchParams();
+  const sort = SORTS.some((s) => s.id === params.get("ordem")) ? params.get("ordem") : "rel";
+  const kind = KINDS.some((k) => k.id === params.get("tipo")) ? params.get("tipo") : "all";
+  const tag = params.get("tag") || "";
 
-  async function loadTab(tabId) {
-    if (!user) {
-      setLoading(false);
-      return;
-    }
+  const [posts, setPosts] = useState(null);
+  const [next, setNext] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [newCount, setNewCount] = useState(0);
+  const [sidebar, setSidebar] = useState(null);
+  const [sharing, setSharing] = useState(null);
+  // No celular a caixa de publicar fica escondida atrás do botão "+", como no canvas.
+  const [composeOpen, setComposeOpen] = useState(false);
+  const composerRef = useRef(null);
+  const infoRef = useRef(null);
+
+  function setFilter(key, value) {
+    const copy = new URLSearchParams(params);
+    if (value) copy.set(key, value);
+    else copy.delete(key);
+    setParams(copy, { replace: true });
+  }
+
+  const query = useCallback(
+    (extra = "") => `/community?sort=${sort}&kind=${kind}${tag ? `&tag=${encodeURIComponent(tag)}` : ""}${extra}`,
+    [sort, kind, tag]
+  );
+
+  const load = useCallback(async () => {
+    setPosts(null);
+    setError("");
+    setNewCount(0);
     try {
-      setLoading(true);
-      setError("");
-      if (tabId === "playlists") {
-        const data = await apiRequest("/feed/playlists");
-        setPlaylists(data);
-      } else {
-        const [trackData, projectData, socialData] = await Promise.all([
-          apiRequest("/feed/productions"),
-          apiRequest("/feed/projects"),
-          apiRequest("/feed/social"),
-        ]);
-        setProductions(trackData);
-        setProjectPosts(projectData);
-        setSocialPosts(socialData);
-      }
+      const data = await apiRequest(query());
+      setPosts(data.items);
+      setNext(sort === "rec" ? data.nextBefore : data.nextPage);
+    } catch (err) {
+      setError(err.message);
+      setPosts([]);
+    }
+  }, [query, sort]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    apiRequest("/community/sidebar").then(setSidebar).catch(() => {});
+  }, []);
+
+  // Em "Mais recentes", avisa quando chegam publicações novas (sem pular a tela sozinho).
+  useEffect(() => {
+    if (sort !== "rec" || !posts?.length) return undefined;
+    const since = posts[0].createdAt;
+    const timer = setInterval(() => {
+      apiRequest(`/community/new-count?since=${encodeURIComponent(since)}`)
+        .then((data) => setNewCount(data.count))
+        .catch(() => {});
+    }, NEW_POSTS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [sort, posts]);
+
+  useEffect(() => {
+    if (!infoOpen) return undefined;
+    const onClick = (event) => !infoRef.current?.contains(event.target) && setInfoOpen(false);
+    const onKey = (event) => event.key === "Escape" && setInfoOpen(false);
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [infoOpen]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const extra = sort === "rec" ? `&before=${encodeURIComponent(next)}` : `&page=${next}`;
+      const data = await apiRequest(query(extra));
+      setPosts((prev) => [...prev, ...data.items.filter((item) => !prev.some((p) => p.id === item.id))]);
+      setNext(sort === "rec" ? data.nextBefore : data.nextPage);
     } catch (err) {
       setError(err.message);
     } finally {
-      setLoading(false);
+      setLoadingMore(false);
     }
   }
 
-  useEffect(() => {
-    loadTab(activeTab);
-  }, [activeTab]);
-
-  function handlePlaylistTimeUpdate() {
-    const audio = playlistAudioRef.current;
-    if (!audio) return;
-    setPlaylistProgress(audio.currentTime);
-    setPlaylistDuration(audio.duration || 0);
-  }
-
-  async function handlePlayTrack(track) {
-    if (!user) return;
-    if (playlistAudioRef.current) {
-      playlistAudioRef.current.pause();
-      setPlaylistPlaying(null);
-    }
-    await apiRequest(`/tracks/${track.id}/play`, { method: "POST" });
-    if (player?.current?.id === track.id) {
-      player.togglePlay();
-      return;
-    }
-    player?.playTrack({
-      id: track.id,
-      title: track.title,
-      audioUrl: track.audioUrl,
-      coverUrl: track.coverUrl,
-      projectId: track.project?.id,
-      projectName: track.project?.name,
-      creatorName: track.project?.owner?.name,
-      description: track.project?.description,
-      tags: track.project?.tags || [],
-      partners: (track.project?.members || []).map((member) => member.user).filter(Boolean),
-    });
-  }
-
-  async function handlePlayProject(project) {
-    if (!user) return;
-    if (playlistAudioRef.current) {
-      playlistAudioRef.current.pause();
-      setPlaylistPlaying(null);
-    }
-    if (player?.current?.id === project.id) {
-      player.togglePlay();
-      return;
-    }
-    // Pede o link do áudio (assinado, expira) e toca direto do armazenamento.
-    // Antes baixávamos o arquivo inteiro com fetch(), que falhava no CORS do bucket privado.
-    let url;
-    try {
-      ({ url } = await apiRequest(`/projects/${project.id}/audio?format=json`));
-    } catch (err) {
-      setError("Não foi possível reproduzir o áudio do projeto");
-      // 4xx (sem permissão, sem áudio) é esperado; o resto é problema de verdade.
-      if (!err.status || err.status >= 500) {
-        reportProblem("feed", "link do áudio do projeto falhou", { projectId: project.id, status: err.status, requestId: err.requestId });
-      }
-      return;
-    }
-    player?.playTrack({
-      id: project.id,
-      title: project.name,
-      audioUrl: url,
-      coverUrl: project.coverUrl,
-      projectId: project.id,
-      projectName: project.name,
-      creatorName: project.owner?.name,
-      description: project.description,
-      tags: project.tags || [],
-      partners: (project.members || []).map((member) => member.user).filter(Boolean),
-    });
-  }
-
-  function handlePauseTrack() {
-    player?.togglePlay();
-  }
-
-  async function handleLikeTrack(trackId) {
-    if (!user) return;
-    setProductions((prev) =>
-      prev.map((track) =>
-        track.id === trackId
-          ? {
-              ...track,
-              liked: !track.liked,
-              _count: {
-                ...track._count,
-                likes: (track._count?.likes || 0) + (track.liked ? -1 : 1),
-              },
-            }
-          : track
-      )
-    );
-    await apiRequest(`/tracks/${trackId}/like`, { method: "POST" });
-  }
-
-  async function handleSaveTrack(track) {
-    if (!user) return;
-    if (track.saved) {
-      await apiRequest(`/tracks/${track.id}/save`, { method: "DELETE" });
-    } else {
-      await apiRequest(`/tracks/${track.id}/save`, { method: "POST" });
-    }
-    loadTab("productions");
-  }
-
-  async function handleCommentTrack(trackId, content) {
-    if (!user) return;
-    await apiRequest(`/tracks/${trackId}/comment`, { method: "POST", body: { content } });
-    loadTab("productions");
-  }
-
-  async function handleLikeProjectPost(postId) {
-    if (!user) return;
-    setProjectPosts((prev) =>
-      prev.map((post) =>
-        post.id === postId
-          ? {
-              ...post,
-              liked: !post.liked,
-              _count: {
-                ...post._count,
-                likes: (post._count?.likes || 0) + (post.liked ? -1 : 1),
-              },
-            }
-          : post
-      )
-    );
-    await apiRequest(`/feed/social/${postId}/like`, { method: "POST" });
-  }
-
-  async function handleSaveProjectPost(postId, saved) {
-    if (!user) return;
-    if (saved) {
-      await apiRequest(`/feed/social/${postId}/save`, { method: "DELETE" });
-    } else {
-      await apiRequest(`/feed/social/${postId}/save`, { method: "POST" });
-    }
-    loadTab("productions");
-  }
-
-  async function handleCommentProjectPost(postId, content) {
-    if (!user) return;
-    await apiRequest(`/feed/social/${postId}/comment`, { method: "POST", body: { content } });
-    loadTab("productions");
-  }
-
-  async function handleUpdateTrackTitle(trackId, title) {
-    if (!user) return;
-    await apiRequest(`/tracks/${trackId}`, { method: "PATCH", body: { title } });
-    loadTab("productions");
-  }
-
-  async function handleCreatePost(payload) {
-    if (!user) return;
-    await apiRequest("/feed/social", { method: "POST", body: payload });
-    setShowPostModal(false);
-    loadTab("productions");
-  }
-
-  async function handleLikePost(postId) {
-    if (!user) return;
-    setSocialPosts((prev) =>
-      prev.map((post) =>
-        post.id === postId
-          ? {
-              ...post,
-              liked: !post.liked,
-              _count: {
-                ...post._count,
-                likes: (post._count?.likes || 0) + (post.liked ? -1 : 1),
-              },
-            }
-          : post
-      )
-    );
-    await apiRequest(`/feed/social/${postId}/like`, { method: "POST" });
-  }
-
-  async function handleSavePost(post) {
-    if (!user) return;
-    if (post.saved) {
-      await apiRequest(`/feed/social/${post.id}/save`, { method: "DELETE" });
-    } else {
-      await apiRequest(`/feed/social/${post.id}/save`, { method: "POST" });
-    }
-    loadTab("productions");
-  }
-
-  async function handleCommentPost(postId, content) {
-    if (!user) return;
-    const tempId = `temp-${Date.now()}`;
-    const optimistic = {
-      id: tempId,
-      content,
-      createdAt: new Date().toISOString(),
-      user: {
-        id: user?.id,
-        name: user?.name,
-        username: user?.username,
-        avatarUrl: user?.avatarUrl,
-      },
-    };
-    setCommentsByPost((prev) => {
-      const current = prev[postId] || { items: [] };
-      return {
-        ...prev,
-        [postId]: {
-          ...current,
-          items: [...(current.items || []), optimistic],
-        },
-      };
-    });
-    setSocialPosts((prev) =>
-      prev.map((item) =>
-        item.id === postId
-          ? { ...item, _count: { ...item._count, comments: (item._count?.comments || 0) + 1 } }
-          : item
-      )
-    );
-    try {
-      const created = await apiRequest(`/feed/social/${postId}/comment`, {
-        method: "POST",
-        body: { content },
-      });
-      setCommentsByPost((prev) => {
-        const current = prev[postId] || { items: [] };
-        return {
-          ...prev,
-          [postId]: {
-            ...current,
-            items: (current.items || []).map((item) => (item.id === tempId ? created : item)),
-          },
-        };
-      });
-    } catch (err) {
-      setCommentsByPost((prev) => {
-        const current = prev[postId] || { items: [] };
-        return {
-          ...prev,
-          [postId]: {
-            ...current,
-            error: err.message,
-            items: (current.items || []).filter((item) => item.id !== tempId),
-          },
-        };
-      });
-      setSocialPosts((prev) =>
-        prev.map((item) =>
-          item.id === postId
-            ? { ...item, _count: { ...item._count, comments: Math.max((item._count?.comments || 1) - 1, 0) } }
-            : item
-        )
-      );
-    }
-  }
-
-  function startEditComment(postId, comment) {
-    setEditingComment({ postId, id: comment.id });
-    setCommentDraft(comment.content);
-    setCommentMenuId(null);
-  }
-
-  function cancelEditComment() {
-    setEditingComment(null);
-    setCommentDraft("");
-  }
-
-  async function handleUpdateComment(postId, commentId) {
-    if (!user) return;
-    const trimmed = commentDraft.trim();
-    if (!trimmed) return;
-    await apiRequest(`/comments/${commentId}`, {
-      method: "PATCH",
-      body: { content: trimmed },
-    });
-    setCommentsByPost((prev) => {
-      const current = prev[postId] || { items: [] };
-      return {
-        ...prev,
-        [postId]: {
-          ...current,
-          items: (current.items || []).map((item) =>
-            item.id === commentId ? { ...item, content: trimmed } : item
-          ),
-        },
-      };
-    });
-    cancelEditComment();
-  }
-
-  async function handleDeleteComment(postId, commentId) {
-    if (!user) return;
-    setRemovingCommentId(commentId);
-    await apiRequest(`/comments/${commentId}`, { method: "DELETE" });
-    setTimeout(() => {
-      setCommentsByPost((prev) => {
-        const current = prev[postId] || { items: [] };
-        return {
-          ...prev,
-          [postId]: {
-            ...current,
-            items: (current.items || []).filter((item) => item.id !== commentId),
-          },
-        };
-      });
-      setSocialPosts((prev) =>
-        prev.map((post) =>
-          post.id === postId
-            ? {
-                ...post,
-                _count: {
-                  ...post._count,
-                  comments: Math.max((post._count?.comments || 1) - 1, 0),
-                },
-              }
-            : post
-        )
-      );
-      setRemovingCommentId(null);
-      setConfirmDeleteId(null);
-    }, 200);
-  }
-
-  async function toggleComments(postId) {
-    setCommentsByPost((prev) => {
-      const current = prev[postId] || { open: false, items: [] };
-      return {
-        ...prev,
-        [postId]: {
-          ...current,
-          open: !current.open,
-        },
-      };
-    });
-
-    const current = commentsByPost[postId];
-    if (current?.items?.length || current?.loading) return;
-    setCommentsByPost((prev) => ({
-      ...prev,
-      [postId]: { ...prev[postId], loading: true, error: "" },
-    }));
-    try {
-      const data = await apiRequest(`/feed/social/${postId}/comments`);
-      setCommentsByPost((prev) => ({
-        ...prev,
-        [postId]: { ...prev[postId], loading: false, items: data.items || [] },
-      }));
-    } catch (err) {
-      setCommentsByPost((prev) => ({
-        ...prev,
-        [postId]: { ...prev[postId], loading: false, error: err.message },
-      }));
-    }
-  }
-
-  async function handlePlayPlaylist(playlist) {
-    if (!user) return;
-    const audio = playlistAudioRef.current;
-    if (!audio || playlist.tracks.length === 0) return;
-    player?.stop();
-    setPlaylistPlaying(playlist);
-    setPlaylistIndex(0);
-    audio.src = playlist.tracks[0].track.audioUrl;
-    audio.play();
-  }
-
-  function handlePlaylistEnded() {
-    const audio = playlistAudioRef.current;
-    if (!audio || !playlistPlaying) return;
-    const nextIndex = playlistIndex + 1;
-    if (nextIndex >= playlistPlaying.tracks.length) {
-      setPlaylistPlaying(null);
-      return;
-    }
-    setPlaylistIndex(nextIndex);
-    audio.src = playlistPlaying.tracks[nextIndex].track.audioUrl;
-    audio.play();
-  }
-
-  async function handleSavePlaylist(playlist) {
-    if (!user) return;
-    if (playlist.saved) {
-      await apiRequest(`/feed/playlists/${playlist.id}/save`, { method: "DELETE" });
-    } else {
-      await apiRequest(`/feed/playlists/${playlist.id}/save`, { method: "POST" });
-    }
-    loadTab("playlists");
-  }
-
-  async function handleToggleFollow(ownerId, isFollowing) {
-    if (!user || !ownerId) return;
-    if (isFollowing) {
-      await apiRequest(`/follows/${ownerId}`, { method: "DELETE" });
-    } else {
-      await apiRequest(`/follows/${ownerId}`, { method: "POST" });
-    }
-    setProductions((prev) =>
-      prev.map((item) =>
-        item.project?.ownerId === ownerId ? { ...item, isFollowing: !isFollowing } : item
-      )
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="mx-auto w-full max-w-[1240px] space-y-4 px-4 pt-7 sm:px-6 lg:px-10 lg:pt-9">
-        <EmptyState
-          title="Entre para ver seu feed"
-          description="Siga artistas e comece a descobrir novas produções no TrackHub."
-          cta={{ label: "Fazer login", href: "/login" }}
-        />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="mx-auto w-full max-w-[1240px] px-4 pt-7 sm:px-6 lg:px-10 lg:pt-9">
-        <div className="card flex flex-col gap-3 border border-th-danger/30 bg-th-danger/10 text-th-danger">
-          <p>{error}</p>
-          <button className="btn-secondary w-fit" onClick={() => loadTab(activeTab)}>
-            Tentar novamente
-          </button>
-        </div>
-      </div>
-    );
+  function created(post) {
+    setPosts((prev) => [post, ...(prev || [])]);
   }
 
   return (
-    <div className="mx-auto w-full flex max-w-[1240px] flex-col gap-6 px-4 pt-7 sm:px-6 lg:px-10 lg:pt-9">
-      <audio
-        ref={playlistAudioRef}
-        onTimeUpdate={handlePlaylistTimeUpdate}
-        onEnded={handlePlaylistEnded}
-        className="hidden"
-      />
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-[28px] font-semibold text-th-text">Comunidade</h1>
-          <p className="text-sm text-th-muted">
-            Descubra produções, interaja e acompanhe playlists dos artistas que você segue.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Link className="btn-secondary" to="/explore">
-            Encontrar parceiros
-          </Link>
-          {activeTab === "productions" && (
-            <button className="btn-primary w-fit" onClick={() => setShowPostModal(true)}>
-              <Plus size={16} />
-              Criar post
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap gap-3">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
-              activeTab === tab.id
-                ? "border-th-lilac bg-th-lilac/10 text-th-lilac   "
-                : "border-transparent bg-th-raised text-th-text2 hover:text-th-lilac  "
-            }`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
+    <div className="mx-auto flex w-full max-w-[1100px] flex-wrap items-start justify-center gap-8 px-3 pb-16 pt-5 sm:px-6 lg:pt-8">
+      <div className="flex min-w-0 max-w-[680px] flex-[1_1_520px] flex-col gap-[18px]">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="flex-1 text-2xl font-bold tracking-tight sm:text-[32px]">Comunidade</h1>
+          <button type="button" className="btn-icon sm:hidden" aria-label="Escrever publicação" aria-expanded={composeOpen} onClick={() => {
+              setComposeOpen((v) => !v);
+              setTimeout(() => composerRef.current?.focus(), 50);
+            }}>
+            <Plus size={18} aria-hidden="true" />
           </button>
-        ))}
-      </div>
-
-      {loading ? (
-        <div className="space-y-4">
-          <Skeleton lines={10} />
-        </div>
-      ) : null}
-
-      {!loading && activeTab === "productions" && (
-        <div className="space-y-4">
-          {currentTrack && (
-            <div className="card sticky top-24 z-10 flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-th-text">Tocando agora</p>
-                  <p className="text-sm text-th-muted">{currentTrack.title}</p>
-                </div>
-                <button className="btn-secondary" onClick={handlePauseTrack}>
-                  <Pause size={16} />
-                  Pausar
+          <div ref={infoRef} className="relative flex w-full items-center gap-1.5 sm:w-auto">
+            <div role="radiogroup" aria-label="Ordenar publicações" className="grid flex-1 grid-cols-2 rounded-xl border border-th-line bg-th-surface p-1 sm:flex">
+              {SORTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={sort === item.id}
+                  onClick={() => setFilter("ordem", item.id === "rel" ? "" : item.id)}
+                  className={`flex min-h-[38px] items-center justify-center gap-2 rounded-[9px] px-3.5 text-sm font-semibold ${sort === item.id ? "bg-white text-th-bg" : "text-th-text2"}`}
+                >
+                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={item.icon} />
+                  </svg>
+                  {item.label}
                 </button>
-              </div>
-              <div className="h-1 w-full rounded-full bg-th-raised">
-                <div
-                  className="h-1 rounded-full bg-th-lilac"
-                  style={{ width: `${playlistDuration ? (playlistProgress / playlistDuration) * 100 : 0}%` }}
-                />
-              </div>
+              ))}
             </div>
-          )}
-
-          {productions.length === 0 && projectPosts.length === 0 && socialPosts.length === 0 ? (
-            <EmptyState
-              title="Seu feed está vazio"
-              description="Siga artistas para ver as produções mais recentes por aqui."
-              cta={{ label: "Encontrar parceiros", href: "/explore" }}
-            />
-          ) : (
-            <>
-              {socialPosts.map((post) => (
-                <div key={post.id} className="card space-y-3">
-                  <div className="flex items-center gap-3">
-                    <Avatar user={post.author} />
-                    <div>
-                      <p className="text-sm font-semibold text-th-text">
-                        {post.author?.name}
-                      </p>
-                      <p className="text-xs text-th-muted">
-                        @{post.author?.username} · {formatRelativeTime(post.createdAt)}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-sm text-th-text2">{post.content}</p>
-                  <PostReference post={post} />
-                  <div className="flex flex-wrap gap-3">
-                    <button className="btn-secondary" onClick={() => handleLikePost(post.id)}>
-                      <Heart size={16} className={post.liked ? "fill-rose-500 text-th-danger" : ""} />
-                      Curtir ({post._count?.likes || 0})
-                    </button>
-                    <button className="btn-secondary" onClick={() => toggleComments(post.id)}>
-                      <MessageCircle size={16} />
-                      Comentários ({post._count?.comments || 0})
-                    </button>
-                    <button className="btn-secondary" onClick={() => handleSavePost(post)}>
-                      <Bookmark size={16} />
-                      {post.saved ? "Salvo" : "Salvar"}
-                    </button>
-                  </div>
-                  {commentsByPost[post.id]?.open && (
-                    <div className="rounded-xl border border-th-line bg-th-raised p-4">
-                      {commentsByPost[post.id]?.loading && (
-                        <div className="text-xs text-th-muted">Carregando comentários...</div>
-                      )}
-                      {commentsByPost[post.id]?.error && (
-                        <div className="text-xs text-th-danger">{commentsByPost[post.id].error}</div>
-                      )}
-                      {!commentsByPost[post.id]?.loading &&
-                        (!commentsByPost[post.id]?.items || commentsByPost[post.id].items.length === 0) && (
-                          <p className="text-xs text-th-muted">
-                            Nenhum comentário ainda. Seja o primeiro.
-                          </p>
-                        )}
-                      <div className="mt-3 space-y-3">
-                        {(commentsByPost[post.id]?.items || []).map((comment) => {
-                          const isAuthor = comment.user?.id === user?.id;
-                          const isEditing = editingComment?.id === comment.id;
-                          return (
-                            <div
-                              key={comment.id}
-                              className={`group flex gap-3 rounded-lg p-2 transition ${
-                                removingCommentId === comment.id ? "opacity-50" : "opacity-100"
-                              }`}
-                            >
-                              <Avatar user={comment.user} />
-                              <div className="flex-1">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <p className="text-xs font-semibold text-th-text">
-                                      @{comment.user?.username}
-                                    </p>
-                                    {isEditing ? (
-                                      <div className="mt-1 space-y-2">
-                                        <input
-                                          className="input"
-                                          value={commentDraft}
-                                          onChange={(event) => setCommentDraft(event.target.value)}
-                                        />
-                                        <div className="flex gap-2">
-                                          <button className="btn-secondary" type="button" onClick={cancelEditComment}>
-                                            Cancelar
-                                          </button>
-                                          <button
-                                            className="btn-primary"
-                                            type="button"
-                                            onClick={() => handleUpdateComment(post.id, comment.id)}
-                                          >
-                                            Salvar
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <p className="text-sm text-th-text2">
-                                        {comment.content}
-                                      </p>
-                                    )}
-                                  </div>
-                                  {isAuthor && !isEditing && (
-                                    <div className="relative">
-                                      <button
-                                        className="rounded-full p-1 text-th-muted opacity-0 transition hover:bg-th-raised group-hover:opacity-100"
-                                        onClick={() =>
-                                          setCommentMenuId((prev) => (prev === comment.id ? null : comment.id))
-                                        }
-                                      >
-                                        <span className="text-lg">⋯</span>
-                                      </button>
-                                      {commentMenuId === comment.id && (
-                                        <div className="absolute right-0 mt-1 w-28 rounded-lg border border-th-line bg-th-surface p-1 shadow-md">
-                                          <button
-                                            className="w-full rounded-md px-2 py-1 text-left text-xs hover:bg-th-raised"
-                                            onClick={() => startEditComment(post.id, comment)}
-                                          >
-                                            Editar
-                                          </button>
-                                          <button
-                                            className="w-full rounded-md px-2 py-1 text-left text-xs text-th-danger hover:bg-th-danger/10"
-                                            onClick={() => setConfirmDeleteId(comment.id)}
-                                          >
-                                            Excluir
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                                {!isEditing && (
-                                  <p className="mt-1 text-xs text-th-muted">
-                                    {formatRelativeTime(comment.createdAt)}
-                                  </p>
-                                )}
-                                {confirmDeleteId === comment.id && (
-                                  <div className="mt-2 flex items-center gap-2 text-xs">
-                                    <span className="text-th-muted">Excluir comentário?</span>
-                                    <button className="btn-secondary" type="button" onClick={() => setConfirmDeleteId(null)}>
-                                      Cancelar
-                                    </button>
-                                    <button
-                                      className="btn-primary"
-                                      type="button"
-                                      onClick={() => handleDeleteComment(post.id, comment.id)}
-                                    >
-                                      Excluir
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="mt-4">
-                        <CommentComposer
-                          onSubmit={(content) => handleCommentPost(post.id, content)}
-                          placeholder="Escreva um comentário..."
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))}
-
-              {projectPosts.map((post) => (
-                <div key={post.id} className="card space-y-4">
-                  <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                    <div className="flex gap-4">
-                      <div className="h-20 w-20 overflow-hidden rounded-2xl bg-th-raised">
-                        {post.project?.coverUrl ? (
-                          <img
-                            src={post.project.coverUrl}
-                            alt={post.project?.name}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-th-muted">
-                            <Layers size={20} />
-                          </div>
-                        )}
-                      </div>
-                      <div>
-                        <p className="text-lg font-semibold text-th-text">
-                          {post.project?.name}
-                        </p>
-                        <Link
-                          to={`/profile/${post.project?.owner?.username || post.project?.owner?.id}`}
-                          className="text-xs font-semibold text-th-lilac"
-                        >
-                          {post.project?.owner?.name || "Autor"}
-                        </Link>
-                        <p className="text-sm text-th-muted">
-                          Projeto público
-                        </p>
-                      </div>
-                    </div>
-                    <TagList tags={post.project?.tags} />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button className="btn-secondary" onClick={() => handlePlayProject(post.project)}>
-                      {currentTrack?.id === post.project?.id && isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                        {currentTrack?.id === post.project?.id && isPlaying ? "Pausar" : "Play"}
-                    </button>
-                    <button className="btn-secondary" onClick={() => handleLikeProjectPost(post.id)}>
-                      <Heart size={16} className={post.liked ? "fill-rose-500 text-th-danger" : ""} />
-                      Curtir ({post._count?.likes || 0})
-                    </button>
-                    <button className="btn-secondary" onClick={() => handleSaveProjectPost(post.id, post.saved)}>
-                      <Bookmark size={16} />
-                      {post.saved ? "Salvo" : "Salvar"}
-                    </button>
-                    {user?.id !== post.project?.ownerId && (
-                      <button
-                        className="btn-secondary"
-                        onClick={() => handleToggleFollow(post.project?.ownerId, post.isFollowing)}
-                      >
-                        {post.isFollowing ? <Check size={16} /> : <UserPlus size={16} />}
-                        {post.isFollowing ? "Seguindo" : "Seguir"}
-                      </button>
-                    )}
-                  </div>
-
-                  <TrackCommentBox onSubmit={(content) => handleCommentProjectPost(post.id, content)} />
-                </div>
-              ))}
-
-              {productions.map((track) => (
-                <div key={track.id} className="card space-y-4">
-                  <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                    <div className="flex gap-4">
-                      <div className="h-16 w-16 overflow-hidden rounded-xl bg-th-raised">
-                        {track.coverUrl ? (
-                          <img
-                            src={track.coverUrl}
-                            alt={track.title}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-th-muted">
-                            <Music size={20} />
-                          </div>
-                        )}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          {user?.id === track.project?.ownerId ? (
-                            <EditableTitle
-                              value={track.title}
-                              onSave={(value) => handleUpdateTrackTitle(track.id, value)}
-                            />
-                          ) : (
-                            <h3 className="text-lg font-semibold text-th-text">{track.title}</h3>
-                          )}
-                        </div>
-                        <Link
-                          to={`/profile/${track.project?.owner?.username || track.project?.owner?.id}`}
-                          className="text-xs font-semibold text-th-lilac"
-                        >
-                          {track.project?.owner?.name || "Autor"}
-                        </Link>
-                        <p className="text-sm text-th-muted">
-                          {track.project?.name}
-                        </p>
-                      </div>
-                    </div>
-                    <TagList tags={track.project?.tags} />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button className="btn-secondary" onClick={() => handlePlayTrack(track)}>
-                      {currentTrack?.id === track.id && isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                        {currentTrack?.id === track.id && isPlaying ? "Pausar" : "Tocar"}
-                    </button>
-                    <button className="btn-secondary" onClick={() => handleLikeTrack(track.id)}>
-                      <Heart size={16} className={track.liked ? "fill-rose-500 text-th-danger" : ""} />
-                      Curtir ({track._count?.likes || 0})
-                    </button>
-                    <button className="btn-secondary" onClick={() => handleSaveTrack(track)}>
-                      <Bookmark size={16} />
-                      {track.saved ? "Salvo" : "Salvar"}
-                    </button>
-                    {user?.id !== track.project?.ownerId && (
-                      <button
-                        className="btn-secondary"
-                        onClick={() => handleToggleFollow(track.project?.ownerId, track.isFollowing)}
-                      >
-                        {track.isFollowing ? <Check size={16} /> : <UserPlus size={16} />}
-                        {track.isFollowing ? "Seguindo" : "Seguir"}
-                      </button>
-                    )}
-                    <span className="text-xs text-th-muted">
-                      {track._count?.plays || 0} plays
-                    </span>
-                  </div>
-
-                  <TrackCommentBox onSubmit={(content) => handleCommentTrack(track.id, content)} />
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-      )}
-
-      {!loading && activeTab === "playlists" && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <Link to="/playlists" className="flex items-center gap-2 text-sm text-th-lilac hover:underline">
-              <ListMusic size={15} />
-              Minhas playlists
-            </Link>
-            <button className="btn-primary text-sm" onClick={() => setOpenCreatePlaylist(true)}>
-              <Plus size={14} />
-              Nova playlist
+            <button type="button" className="btn-icon h-11 w-11 flex-none rounded-xl" aria-label="Como a ordem funciona" aria-expanded={infoOpen} onClick={() => setInfoOpen((v) => !v)}>
+              <Info size={18} aria-hidden="true" />
             </button>
-          </div>
-          {playlistPlaying && (
-            <div className="card sticky top-24 z-10 flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-th-text">Playlist tocando</p>
-                  <p className="text-sm text-th-muted">
-                    {playlistPlaying.name} · {playlistPlaying.tracks[playlistIndex]?.track?.title}
-                  </p>
-                </div>
-                <button className="btn-secondary" onClick={() => playlistAudioRef.current?.pause()}>
-                  <Pause size={16} />
-                  Pausar
-                </button>
-              </div>
-              <div className="h-1 w-full rounded-full bg-th-raised">
-                <div
-                  className="h-1 rounded-full bg-th-lilac"
-                  style={{ width: `${playlistDuration ? (playlistProgress / playlistDuration) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
-          )}
-          {playlists.length === 0 ? (
-            <EmptyState
-              title="Sem playlists por aqui"
-              description="Siga artistas para descobrir as playlists públicas deles."
-              cta={{ label: "Encontrar parceiros", href: "/explore" }}
-            />
-          ) : (
-            playlists.map((playlist) => (
-              <div key={playlist.id} className="card space-y-3">
-                <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
-                  <div>
-                    <p className="text-lg font-semibold text-th-text">{playlist.name}</p>
-                    <p className="text-sm text-th-muted">
-                      {playlist.creator?.name}
-                    </p>
-                  </div>
-                  <TagList tags={playlist.tags} />
-                </div>
-                <p className="text-xs text-th-muted">
-                  {playlist._count?.tracks || 0} faixas
+            {infoOpen && (
+              <div role="dialog" aria-label="Como ordenamos a Comunidade" className="absolute right-0 top-[54px] z-20 flex w-[min(360px,calc(100vw-24px))] flex-col gap-3 rounded-2xl border border-th-line2 bg-th-surface p-[18px] shadow-2xl">
+                <b className="text-[15px]">Como ordenamos a Comunidade</b>
+                <p className="text-sm leading-relaxed text-th-text2">
+                  <b className="text-th-text">Relevantes</b> mistura o que é recente com o que está gerando conversa: comentários e compartilhamentos pesam mais que curtidas. Ganham força quem você segue, os gêneros dos seus projetos e eventos perto de você.
                 </p>
-                <div className="flex flex-wrap gap-3">
-                  <button className="btn-secondary" onClick={() => handlePlayPlaylist(playlist)}>
-                    <Play size={16} />
-                    Ouvir sequência
-                  </button>
-                  <button className="btn-secondary" onClick={() => handleSavePlaylist(playlist)}>
-                    <Bookmark size={16} />
-                    {playlist.saved ? "Salvo" : "Salvar"}
-                  </button>
-                </div>
-                <div className="space-y-2 text-sm text-th-muted">
-                  {playlist.tracks.slice(0, 3).map((entry) => (
-                    <div key={entry.track.id} className="flex items-center gap-2">
-                      <Music size={14} />
-                      <span>{entry.track.title}</span>
-                    </div>
-                  ))}
-                </div>
+                <p className="text-sm leading-relaxed text-th-text2">Toda publicação perde força com o tempo, então nada fica preso no topo. Cada post mostra por que apareceu para você.</p>
+                <p className="text-sm leading-relaxed text-th-text2">
+                  <b className="text-th-text">Mais recentes</b> é a ordem do relógio: da mais nova para a mais antiga, sem filtro.
+                </p>
               </div>
-            ))
+            )}
+          </div>
+        </div>
+
+        <div role="group" aria-label="Filtrar por tipo" className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
+          {KINDS.map((item) => (
+            <button key={item.id} type="button" className="chip min-h-[40px] flex-none px-4 text-sm" aria-pressed={kind === item.id} onClick={() => setFilter("tipo", item.id === "all" ? "" : item.id)}>
+              {item.label}
+            </button>
+          ))}
+          {tag && (
+            <button type="button" className="chip min-h-[40px] gap-2 border-th-lilac px-4 text-sm text-th-lilac" onClick={() => setFilter("tag", "")} aria-label={`Tirar filtro #${tag}`}>
+              #{tag} <X size={14} aria-hidden="true" />
+            </button>
           )}
         </div>
-      )}
 
-      {showPostModal && (
-        <CreatePostModal onClose={() => setShowPostModal(false)} onSubmit={handleCreatePost} />
-      )}
+        <div className={composeOpen ? "" : "hidden sm:block"}>
+          <Composer
+            ref={composerRef}
+            user={user}
+            onCreated={(post) => {
+              created(post);
+              setComposeOpen(false);
+            }}
+          />
+        </div>
 
-      <CreatePlaylistModal
-        open={openCreatePlaylist}
-        onClose={() => setOpenCreatePlaylist(false)}
-        onCreated={() => loadTab("playlists")}
-      />
-    </div>
-  );
-}
-
-function Avatar({ user }) {
-  if (!user) return null;
-  if (user.avatarUrl) {
-    return <img src={user.avatarUrl} alt={user.name} className="h-10 w-10 rounded-full object-cover" />;
-  }
-  const initials = user.name
-    ? user.name
-        .split(" ")
-        .map((part) => part[0])
-        .slice(0, 2)
-        .join("")
-    : "";
-  return (
-    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-th-lilac/20 text-sm font-semibold text-th-lilac">
-      {initials}
-    </div>
-  );
-}
-
-function EditableTitle({ value, onSave }) {
-  const [title, setTitle] = useState(value);
-
-  useEffect(() => {
-    setTitle(value);
-  }, [value]);
-
-  return (
-    <input
-      className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-lg font-semibold text-th-text focus:border-th-lilac"
-      value={title}
-      onChange={(event) => setTitle(event.target.value)}
-      onBlur={() => {
-        if (title.trim() && title !== value) onSave(title.trim());
-      }}
-    />
-  );
-}
-
-function TrackCommentBox({ onSubmit, placeholder = "Adicionar comentário" }) {
-  const [content, setContent] = useState("");
-
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <input
-        className="input flex-1"
-        placeholder={placeholder}
-        value={content}
-        onChange={(event) => setContent(event.target.value)}
-      />
-      <button
-        className="btn-primary"
-        onClick={() => {
-          if (!content.trim()) return;
-          onSubmit(content.trim());
-          setContent("");
-        }}
-      >
-        <Send size={16} />
-        Enviar
-      </button>
-    </div>
-  );
-}
-
-function CommentComposer({ onSubmit, placeholder }) {
-  const [value, setValue] = useState("");
-
-  function submit() {
-    if (!value.trim()) return;
-    onSubmit(value.trim());
-    setValue("");
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <input
-        className="input flex-1"
-        placeholder={placeholder}
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            submit();
-          }
-        }}
-      />
-      <button className="btn-primary" type="button" onClick={submit}>
-        Publicar
-      </button>
-    </div>
-  );
-}
-
-function PostReference({ post }) {
-  if (!post.project && !post.track && !post.playlist) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-th-muted">
-      {post.project && (
-        <Link to={`/projects/${post.project.id}`} className="rounded-full bg-th-raised px-2 py-1">
-          <Layers size={12} className="mr-1 inline" />
-          {post.project.name}
-        </Link>
-      )}
-      {post.track && (
-        post.track.projectId ? (
-          <Link
-            to={`/projects/${post.track.projectId}`}
-            className="rounded-full bg-th-raised px-2 py-1"
-          >
-            <Music size={12} className="mr-1 inline" />
-            {post.track.title}
-          </Link>
-        ) : (
-          <span className="rounded-full bg-th-raised px-2 py-1">
-            <Music size={12} className="mr-1 inline" />
-            {post.track.title}
-          </span>
-        )
-      )}
-      {post.playlist && (
-        <span className="rounded-full bg-th-raised px-2 py-1">
-          <Sparkles size={12} className="mr-1 inline" />
-          {post.playlist.name}
-        </span>
-      )}
-    </div>
-  );
-}
-
-function CreatePostModal({ onClose, onSubmit }) {
-  const { user } = useAuth() || {};
-  const [content, setContent] = useState("");
-  const [projectId, setProjectId] = useState("");
-  const [trackId, setTrackId] = useState("");
-  const [playlistId, setPlaylistId] = useState("");
-  const [projects, setProjects] = useState([]);
-  const [tracks, setTracks] = useState([]);
-  const [playlists, setPlaylists] = useState([]);
-
-  useEffect(() => {
-    async function loadProjects() {
-      if (!user) return;
-      const data = await apiRequest("/projects");
-      setProjects(data);
-    }
-    loadProjects();
-  }, [user]);
-
-  useEffect(() => {
-    async function loadPlaylists() {
-      if (!user) return;
-      const data = await apiRequest("/feed/playlists");
-      setPlaylists(data);
-    }
-    loadPlaylists();
-  }, [user]);
-
-  useEffect(() => {
-    async function loadTracks() {
-      if (!user || !projectId) {
-        setTracks([]);
-        setTrackId("");
-        return;
-      }
-      const project = await apiRequest(`/projects/${projectId}`);
-      setTracks(project.tracks || []);
-    }
-    loadTracks();
-  }, [projectId, user]);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6">
-      <div className="w-full max-w-xl rounded-2xl bg-th-surface p-6 shadow-xl">
-        <div className="flex items-center justify-between">
-          <h3 className="text-lg font-semibold text-th-text">Criar post</h3>
-          <button className="text-sm text-th-muted" onClick={onClose}>
-            Fechar
+        {sort === "rec" && newCount > 0 && (
+          <button type="button" className="btn-secondary self-center rounded-full bg-th-surface" onClick={load}>
+            <ArrowUp size={16} aria-hidden="true" />
+            {newCount} {newCount === 1 ? "publicação nova" : "publicações novas"} · Mostrar
           </button>
-        </div>
-        <textarea
-          className="input mt-4 min-h-[120px]"
-          placeholder="Compartilhe o que está criando..."
-          value={content}
-          onChange={(event) => setContent(event.target.value)}
-        />
-        <div className="mt-4 grid gap-3 md:grid-cols-2">
-          <select className="input" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-            <option value="">Referenciar projeto (opcional)</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </select>
-          <select className="input" value={trackId} onChange={(event) => setTrackId(event.target.value)}>
-            <option value="">Referenciar track (opcional)</option>
-            {tracks.map((track) => (
-              <option key={track.id} value={track.id}>
-                {track.title}
-              </option>
-            ))}
-          </select>
-          <select className="input" value={playlistId} onChange={(event) => setPlaylistId(event.target.value)}>
-            <option value="">Referenciar playlist (opcional)</option>
-            {playlists.map((playlist) => (
-              <option key={playlist.id} value={playlist.id}>
-                {playlist.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="mt-4 rounded-lg border border-dashed border-th-lilac/30 bg-th-lilac/10 p-3 text-xs text-th-muted">
-          Preview: {content || "Seu post vai aparecer aqui."}
-        </div>
-        <div className="mt-4 flex justify-end gap-3">
-          <button className="btn-secondary" onClick={onClose}>
-            Cancelar
+        )}
+
+        <p role="status" className="sr-only">
+          {sort === "rel" ? "Mostrando as publicações mais relevantes primeiro" : "Mostrando as publicações mais recentes primeiro"}
+        </p>
+
+        <ErrorNote>{error}</ErrorNote>
+
+        {!posts && [1, 2, 3].map((key) => <SkeletonBlock key={key} className="h-56" />)}
+
+        {posts?.map((post) => (
+          <PostCard
+            key={post.id}
+            post={post}
+            showReason={sort === "rel"}
+            onTag={(value) => setFilter("tag", value)}
+            onShare={(item, updateShares) => setSharing({ post: item, updateShares })}
+            onDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+          />
+        ))}
+
+        {posts?.length === 0 && !error && (
+          <div className="card flex flex-col items-center gap-2.5 p-8 text-center">
+            <b className="text-[17px]">Nada por aqui ainda</b>
+            <span className="text-sm text-th-text2">{kind !== "all" || tag ? "Ninguém publicou desse tipo. Que tal ser o primeiro?" : "Seja a primeira pessoa a publicar: uma faixa, um pedido de parceria ou um evento."}</span>
+          </div>
+        )}
+
+        {next !== null && next !== undefined && posts?.length > 0 && (
+          <button type="button" className="btn-secondary self-center" disabled={loadingMore} onClick={loadMore}>
+            {loadingMore ? "Carregando…" : "Carregar mais"}
           </button>
-          <button
-            className="btn-primary"
-            onClick={() =>
-              onSubmit({
-                content,
-                projectId: projectId || null,
-                trackId: trackId || null,
-                playlistId: playlistId || null,
-              })
-            }
-            disabled={!content.trim()}
-          >
-            Publicar
-          </button>
-        </div>
+        )}
       </div>
+
+      <CommunitySidebar data={sidebar} onTag={(value) => setFilter("tag", value)} />
+
+      {sharing && (
+        <ShareModal
+          post={sharing.post}
+          onClose={() => setSharing(null)}
+          onShared={(shares) => sharing.updateShares?.(shares)}
+          onReposted={(post) => {
+            created(post);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
+      )}
     </div>
   );
 }
-
-export default Feed;

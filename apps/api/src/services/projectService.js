@@ -4,6 +4,10 @@ const { ensureProjectMember, ASSIGNABLE_ROLES, httpError } = require("./accessSe
 const { PUBLIC_USER_SELECT } = require("../utils/publicUser");
 const { parseProjectInput } = require("../utils/projectInput");
 const { syncProjectTrackSafe } = require("./trackSyncService");
+const crypto = require("crypto");
+
+// Código curto do link público da publicação automática (/p/<código>).
+const postShortId = () => crypto.randomBytes(6).toString("hex").slice(0, 8);
 
 const MEMBER_SELECT = {
   id: true,
@@ -214,6 +218,8 @@ async function createProject(userId, rawData) {
       data: {
         authorId: userId,
         content: "Projeto publicado",
+        kind: "track",
+        shortId: postShortId(),
         projectId: project.id,
       },
     });
@@ -299,6 +305,8 @@ async function updateProject(userId, projectId, rawData) {
         data: {
           authorId: userId,
           content: "Projeto publicado",
+          kind: "track",
+          shortId: postShortId(),
           projectId,
         },
       });

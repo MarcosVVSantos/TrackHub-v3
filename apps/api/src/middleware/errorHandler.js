@@ -65,6 +65,8 @@ function errorHandler(err, req, res, next) {
     body.code = err.code;
     body.details = err.details;
   }
+  // Publicação com link só para quem tem conta: o site mostra o convite para entrar.
+  if (err.code === "LOGIN_REQUIRED") body.code = err.code;
 
   return res.status(status).json(body);
 }

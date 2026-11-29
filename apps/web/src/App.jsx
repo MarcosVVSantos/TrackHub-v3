@@ -26,6 +26,7 @@ const EventDetail = lazy(() => import("./pages/EventDetail"));
 const LineupInvites = lazy(() => import("./pages/LineupInvites"));
 const PublicEvent = lazy(() => import("./pages/PublicEvent"));
 const PublicApply = lazy(() => import("./pages/PublicApply"));
+const PublicPost = lazy(() => import("./pages/PublicPost"));
 const Terms = lazy(() => import("./pages/Legal").then((module) => ({ default: module.Terms })));
 const Privacy = lazy(() => import("./pages/Legal").then((module) => ({ default: module.Privacy })));
 
@@ -75,6 +76,8 @@ function App() {
         {/* Página aberta do evento: sem login */}
         <Route path="/e/:slug" element={<PublicEvent />} />
         <Route path="/e/:slug/inscricao" element={<PublicApply />} />
+        {/* Publicação da Comunidade com link público: sem login */}
+        <Route path="/p/:shortId" element={<PublicPost />} />
         <Route path="/termos" element={<Terms />} />
         <Route path="/privacidade" element={<Privacy />} />
         {protectedPages.map(([path, Page]) => (
