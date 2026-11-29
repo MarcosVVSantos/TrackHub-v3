@@ -1,6 +1,28 @@
 {
   "rewrites": [
     {
+      "source": "/p/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(.*)(facebookexternalhit|Facebot|WhatsApp|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Pinterest|SkypeUriPreview|Applebot|redditbot|Googlebot|bingbot|Embedly|vkShare)(.*)"
+        }
+      ],
+      "destination": "/api/preview?kind=post&id=:id"
+    },
+    {
+      "source": "/e/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(.*)(facebookexternalhit|Facebot|WhatsApp|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Pinterest|SkypeUriPreview|Applebot|redditbot|Googlebot|bingbot|Embedly|vkShare)(.*)"
+        }
+      ],
+      "destination": "/api/preview?kind=event&id=:slug"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

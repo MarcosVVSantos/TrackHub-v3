@@ -52,6 +52,17 @@ enum ApplicationStatus {
   rejected
 }
 
+// Tipo de publicação da Comunidade.
+enum PostKind {
+  text
+  track
+  collab
+  event
+  playlist
+  milestone
+  image
+}
+
 enum MemberRole {
   owner
   editor
@@ -105,6 +116,8 @@ enum NotificationType {
   application_new
   application_approved
   application_rejected
+  collab_interest
+  social_repost
 }
 
 model User {
@@ -149,6 +162,7 @@ model User {
   socialLikes   SocialPostLike[]
   socialSaves   SocialPostSave[]
   socialComments SocialPostComment[]
+  postInterests  SocialPostInterest[]
   eventsCreated ProjectEvent[] @relation("EventCreator")
   eventParticipations ProjectEventParticipant[]
   conversationsAsUser1 Conversation[] @relation("ConversationUser1")
@@ -386,6 +400,7 @@ model FileAsset {
 
   versions   FileVersion[]
   comments   FileComment[]
+  socialPosts SocialPost[]
 }
 
 // Comentário numa versão de áudio, opcionalmente preso a um momento (atSeconds).
@@ -496,20 +511,56 @@ model TrackSave {
 
 model SocialPost {
   id         String   @id @default(cuid())
+  // Código curto do link público: /p/<shortId>
+  shortId    String?  @unique
+  kind       PostKind @default(text)
   authorId   String
   author     User     @relation("PostAuthor", fields: [authorId], references: [id])
   content    String
+  // Projeto citado: faixa, evento (projeto do tipo evento) ou marco ("foi para Finalizado").
   projectId  String?
   project    Project? @relation(fields: [projectId], references: [id])
   trackId    String?
   track      Track?   @relation(fields: [trackId], references: [id])
+  // Versão de áudio compartilhada (de um projeto em que o autor edita).
+  fileId     String?
+  file       FileAsset? @relation(fields: [fileId], references: [id], onDelete: SetNull)
   playlistId String?
   playlist   Playlist? @relation(fields: [playlistId], references: [id])
+  feedback   Boolean  @default(false)
+  collabTitle String?
+  collabTags Json?
+  imageUrl   String?
+  // Palavras com # do texto, em minúsculas, para "Em alta".
+  hashtags   Json?
+  // Link público: quem não tem conta consegue abrir /p/<shortId>.
+  publicLink Boolean  @default(true)
+  shareCount Int      @default(0)
+  repostOfId String?
+  repostOf   SocialPost?  @relation("Repost", fields: [repostOfId], references: [id], onDelete: SetNull)
+  reposts    SocialPost[] @relation("Repost")
   createdAt  DateTime @default(now())
 
   likes      SocialPostLike[]
   saves      SocialPostSave[]
   comments   SocialPostComment[]
+  interests  SocialPostInterest[]
+
+  @@index([createdAt])
+  @@index([authorId, createdAt])
+  @@index([kind, createdAt])
+}
+
+// "Quero participar" num pedido de parceria: um por pessoa por post.
+model SocialPostInterest {
+  id        String     @id @default(cuid())
+  postId    String
+  post      SocialPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([postId, userId])
 }
 
 model SocialPostLike {

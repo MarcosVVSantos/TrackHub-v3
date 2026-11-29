@@ -188,7 +188,17 @@ async function createSocialPost(userId, payload = {}) {
   });
 }
 
+// Garante que a publicação existe antes de curtir/comentar/salvar (evita erro 500 com id inventado).
+async function findPostOr404(postId) {
+  const post = await prisma.socialPost.findUnique({ where: { id: String(postId) }, select: { id: true, authorId: true, shortId: true } });
+  if (!post) throw httpError(404, "Publicação não encontrada");
+  return post;
+}
+
+const postLink = (post) => (post.shortId ? `/p/${post.shortId}` : "/comunidade");
+
 async function likeSocialPost(postId, userId) {
+  await findPostOr404(postId);
   const existing = await prisma.socialPostLike.findUnique({
     where: { postId_userId: { postId, userId } },
   });
@@ -201,7 +211,7 @@ async function likeSocialPost(postId, userId) {
     prisma.user.findUnique({ where: { id: userId }, select: { name: true, username: true } }),
     prisma.socialPost.findUnique({
       where: { id: postId },
-      select: { authorId: true },
+      select: { authorId: true, shortId: true },
     }),
   ]);
 
@@ -210,8 +220,8 @@ async function likeSocialPost(postId, userId) {
       userId: post.authorId,
       actorId: userId,
       type: "social_like",
-      message: `${actor?.name || "Alguém"} curtiu seu post`,
-      link: `/profile/${actor?.username || userId}`,
+      message: `${actor?.name || "Alguém"} curtiu sua publicação`,
+      link: postLink(post),
     });
   }
 
@@ -219,6 +229,7 @@ async function likeSocialPost(postId, userId) {
 }
 
 async function commentSocialPost(postId, userId, content) {
+  await findPostOr404(postId);
   const comment = await prisma.socialPostComment.create({
     data: { postId, userId, content: validateContent(content) },
     include: {
@@ -227,7 +238,7 @@ async function commentSocialPost(postId, userId, content) {
   });
   const [actor, post] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { name: true, username: true } }),
-    prisma.socialPost.findUnique({ where: { id: postId }, select: { authorId: true } }),
+    prisma.socialPost.findUnique({ where: { id: postId }, select: { authorId: true, shortId: true } }),
   ]);
 
   if (post) {
@@ -235,8 +246,8 @@ async function commentSocialPost(postId, userId, content) {
       userId: post.authorId,
       actorId: userId,
       type: "social_comment",
-      message: `${actor?.name || "Alguém"} comentou no seu post`,
-      link: `/profile/${actor?.username || userId}`,
+      message: `${actor?.name || "Alguém"} comentou na sua publicação`,
+      link: postLink(post),
     });
   }
 
@@ -252,6 +263,7 @@ async function listSocialComments(postId) {
 }
 
 async function saveSocialPost(postId, userId) {
+  await findPostOr404(postId);
   const existing = await prisma.socialPostSave.findUnique({
     where: { postId_userId: { postId, userId } },
   });
@@ -259,7 +271,7 @@ async function saveSocialPost(postId, userId) {
   const save = await prisma.socialPostSave.create({ data: { postId, userId } });
   const [actor, post] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { name: true, username: true } }),
-    prisma.socialPost.findUnique({ where: { id: postId }, select: { authorId: true } }),
+    prisma.socialPost.findUnique({ where: { id: postId }, select: { authorId: true, shortId: true } }),
   ]);
 
   if (post) {
@@ -267,8 +279,8 @@ async function saveSocialPost(postId, userId) {
       userId: post.authorId,
       actorId: userId,
       type: "social_save",
-      message: `${actor?.name || "Alguém"} salvou seu post`,
-      link: `/profile/${actor?.username || userId}`,
+      message: `${actor?.name || "Alguém"} salvou sua publicação`,
+      link: postLink(post),
     });
   }
 
@@ -276,7 +288,8 @@ async function saveSocialPost(postId, userId) {
 }
 
 async function unsaveSocialPost(postId, userId) {
-  return prisma.socialPostSave.delete({ where: { postId_userId: { postId, userId } } });
+  await prisma.socialPostSave.deleteMany({ where: { postId: String(postId), userId } });
+  return { saved: false };
 }
 
 async function listPlaylists(userId) {
@@ -473,6 +486,7 @@ async function addTrackPlay(trackId, userId) {
 }
 
 module.exports = {
+  assertCanReference,
   listProductions,
   listProjectPosts,
   listSocialPosts,

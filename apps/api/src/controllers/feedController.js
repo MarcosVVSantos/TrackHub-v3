@@ -1,4 +1,5 @@
 const feedService = require("../services/feedService");
+const communityService = require("../services/communityService");
 const { getPublicTrackAudioUrl } = require("../services/trackSyncService");
 
 // Toca a versão mais recente de uma faixa pública (redireciona para o arquivo).
@@ -51,7 +52,12 @@ async function listSocial(req, res, next) {
 
 async function createSocial(req, res, next) {
   try {
-    const post = await feedService.createSocialPost(req.user.sub, req.body);
+    // Rota antiga: agora cria pelo mesmo caminho da Comunidade nova (com tipo e link público).
+    const body = req.body || {};
+    const kind = body.kind || (body.playlistId ? "playlist" : body.trackId ? "track" : "text");
+    // Citar projeto/faixa/playlist privados de outra pessoa continua proibido (404).
+    await feedService.assertCanReference({ userId: req.user.sub, projectId: body.projectId, trackId: body.trackId, playlistId: body.playlistId });
+    const post = await communityService.createPost(req.user.sub, { ...body, kind });
     res.status(201).json(post);
   } catch (error) {
     next(error);
