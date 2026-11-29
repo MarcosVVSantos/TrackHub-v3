@@ -200,6 +200,7 @@ async function addFile(req, res, next) {
       file: { ...req.file, mimetype: type.mime, url, filename: key },
       versionName: req.body.version,
       meta: { durationSec: req.body.durationSec, peaks: req.body.peaks },
+      analysis: { bpm: req.body.bpm, key: req.body.key, lufs: req.body.lufs, truePeak: req.body.truePeak },
     });
     res.status(201).json(file);
   } catch (error) {

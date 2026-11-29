@@ -4,6 +4,8 @@ const authenticate = require("../middleware/auth");
 const controller = require("../controllers/projectController");
 const planGate = require("../middleware/planGate");
 const { requireProjectRole } = require("../services/accessService");
+const audioTools = require("../controllers/audioToolController");
+const { rateLimit } = require("../middleware/rateLimit");
 
 const router = express.Router();
 
@@ -56,6 +58,22 @@ router.get("/:id/tasks", authenticate, controller.listTasks);
 router.post("/:id/tasks", authenticate, controller.addTask);
 router.patch("/:id/tasks/:taskId", authenticate, controller.updateTask);
 router.delete("/:id/tasks/:taskId", authenticate, controller.deleteTask);
+
+// Ferramentas de áudio.
+// Cada download gera um link assinado; o limite evita uso do app como "CDN" de graça.
+const downloadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => `download:${req.user?.sub || req.ip}`,
+  message: "Muitos downloads em pouco tempo. Espere alguns minutos.",
+});
+router.get("/:id/files/:fileId/download", authenticate, downloadLimiter, audioTools.download);
+router.patch("/:id/files/:fileId/analysis", authenticate, audioTools.saveAnalysis);
+router.put("/:id/tempo", authenticate, audioTools.confirmTempo);
+router.get("/:id/markers", authenticate, audioTools.listMarkers);
+router.post("/:id/markers", authenticate, audioTools.createMarker);
+router.patch("/:id/markers/:markerId", authenticate, audioTools.updateMarker);
+router.delete("/:id/markers/:markerId", authenticate, audioTools.deleteMarker);
 
 router.get("/:id/files/:fileId/comments", authenticate, controller.listFileComments);
 router.post("/:id/files/:fileId/comments", authenticate, controller.addFileComment);

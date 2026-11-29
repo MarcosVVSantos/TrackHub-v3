@@ -5,6 +5,7 @@ const { withResolvedUrls, resolveFileUrl } = require("./storageService");
 const { PUBLIC_USER_SELECT } = require("../utils/publicUser");
 const { parseAudioMeta } = require("../utils/audioMeta");
 const { syncProjectTrackSafe } = require("./trackSyncService");
+const { parseAnalysis } = require("../utils/audioInput");
 
 const MAX_VERSION_LENGTH = 30;
 
@@ -22,11 +23,13 @@ async function listProjectFiles(userId, projectId) {
   return withResolvedUrls(files);
 }
 
-async function addProjectFile({ projectId, uploaderId, file, versionName, meta }) {
+async function addProjectFile({ projectId, uploaderId, file, versionName, meta, analysis }) {
   await ensureProjectRole(uploaderId, projectId, "editor");
   const version = typeof versionName === "string" && versionName.trim()
     ? versionName.trim().slice(0, MAX_VERSION_LENGTH)
     : "v1";
+  const isAudio = String(file.mimetype).startsWith("audio/");
+  const audioAnalysis = isAudio ? parseAnalysis(analysis) : {};
 
   const asset = await prisma.fileAsset.create({
     data: {
@@ -37,7 +40,8 @@ async function addProjectFile({ projectId, uploaderId, file, versionName, meta }
       url: file.url,
       storageKey: file.filename,
       sizeBytes: BigInt(file.size || 0),
-      ...(String(file.mimetype).startsWith("audio/") ? parseAudioMeta(meta) : {}),
+      ...(isAudio ? parseAudioMeta(meta) : {}),
+      ...audioAnalysis,
       versions: {
         create: {
           version,
@@ -61,7 +65,12 @@ async function addProjectFile({ projectId, uploaderId, file, versionName, meta }
   }
 
   // Primeiro áudio de um projeto público cria a faixa pública.
-  if (String(file.mimetype).startsWith("audio/")) await syncProjectTrackSafe(projectId);
+  if (isAudio) {
+    // A versão nova vira a estimativa de BPM/tom do projeto (se ninguém confirmou ainda).
+    const { adoptEstimate } = require("./audioToolService");
+    await adoptEstimate(projectId, audioAnalysis);
+    await syncProjectTrackSafe(projectId);
+  }
 
   return { ...asset, url: await resolveFileUrl(asset.url) };
 }

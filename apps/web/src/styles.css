@@ -42,6 +42,11 @@ body {
     @apply inline-flex h-11 w-11 items-center justify-center rounded-[10px] border border-th-line bg-th-surface text-th-text2 transition hover:border-th-line2 hover:text-th-text;
   }
 
+  /* Botão quadrado dos controles do player do projeto (voltar/avançar 5 s) */
+  .ib-ctl {
+    @apply inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border border-th-line2 bg-transparent text-th-text transition hover:bg-th-raised;
+  }
+
   .card {
     @apply rounded-2xl border border-th-line bg-th-surface p-5;
   }
